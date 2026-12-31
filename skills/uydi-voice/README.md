@@ -37,7 +37,7 @@ For manual installation, extract the ZIP into your agent’s skills directory. I
 
 ## MCP connector
 
-To connect Codex, Claude Code, Cursor or Claude Desktop, follow the [MCP installation guide](https://uydi.com/api-docs#install-mcp). The local connector supports transcription, credit checks, voice discovery, speech synthesis, history and WAV downloads. It accepts your existing Skill sign-in or a scoped personal token. You can [download the desktop extension](https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.5.0/uydi-voice-1.5.0.mcpb) directly.
+To connect Codex, Claude Code, Cursor or Claude Desktop, follow the [MCP installation guide](https://uydi.com/api-docs#install-mcp). The local connector supports transcription, credit checks, model and voice discovery, speech synthesis, history and WAV downloads. It accepts your existing Skill sign-in or a scoped personal token. You can [download the desktop extension](https://uydi.com/downloads/uydi-voice-1.6.0.mcpb) directly.
 
 ## Use
 
@@ -46,11 +46,17 @@ From the skill directory, authenticate once and then use the CLI:
 ```bash
 node scripts/uydi.mjs login
 node scripts/uydi.mjs whoami
+node scripts/uydi.mjs voice-models
 node scripts/uydi.mjs voices --all -o voices.json
 node scripts/uydi.mjs find-voices --language zh --gender female --query "沉稳 旁白" --limit 5
 node scripts/uydi.mjs design --name "Warm Narrator" \
   --prompt "A warm, deep narrator voice with a calm documentary pace" \
   --preview-text "Hello, this is a preview." -o preview.wav
+
+# Find a UYDI 4 system voice, then target a three-second line with emphasis.
+node scripts/uydi.mjs find-voices --source system --model uydi-audio-4-tts --language en-us
+node scripts/uydi.mjs tts --voice q4-ethan --language en-us --model uydi-audio-4-tts \
+  --duration 3 --text "Start your journey <strong>today</strong>." -o timed.wav
 
 # Build a multi-speaker project, estimate its charge, and download one merged WAV.
 node scripts/uydi.mjs canvas-create --title "Episode 1"
@@ -59,8 +65,10 @@ node scripts/uydi.mjs canvas-estimate <projectId>
 node scripts/uydi.mjs canvas-render <projectId> -o episode-1.wav
 ```
 
-Read [SKILL.md](SKILL.md) for the complete command reference, safeguards, and validation
-steps.
+UYDI 3.1 Flash remains the default. UYDI 4 accepts system voices and voices cloned
+with `--model uydi-audio-4-tts`. A UYDI 4 clone can use `--speech-mode similarity`
+to follow the original performance. See [SKILL.md](SKILL.md) for timing limits,
+authorized cloning examples and the complete command reference.
 
 ## Privacy, consent, and costs
 

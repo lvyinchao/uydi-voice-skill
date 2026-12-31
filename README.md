@@ -4,6 +4,21 @@ Give an AI agent access to Uydi's voice design, authorized voice cloning, text-t
 speech-to-text transcription, freestyle sound scenes, multi-voice Voice Canvas production, voice management, credit
 balance, and generation history workflows.
 
+## UYDI 4
+
+Skill and MCP 1.6.0 support timed speech with 33 stock voices and authorized UYDI 4 clones. The model ID is `uydi-audio-4-tts`. UYDI 3.1 Flash remains the default. Existing voices keep their original model.
+
+After signing in from the Skill directory, list models and find a voice for free. The final command generates a WAV using credits.
+
+```bash
+node scripts/uydi.mjs voice-models
+node scripts/uydi.mjs find-voices --source system --model uydi-audio-4-tts --language en
+node scripts/uydi.mjs tts --voice q4-beth --model uydi-audio-4-tts --language en \
+  --duration 3.5 --text "The last train leaves at <strong>seven</strong> tonight." -o train.wav
+```
+
+For MCP calls, see the [tool examples](mcp/README.md). For HTTP requests, see the [UYDI 4 API guide](https://uydi.com/api-docs#uydi-4).
+
 ## Install
 
 ### skills.sh
@@ -37,7 +52,7 @@ For manual installation, extract the ZIP into your agent’s skills directory. I
 
 ## MCP connector
 
-To connect Codex, Claude Code, Cursor or Claude Desktop, follow the [MCP installation guide](https://uydi.com/api-docs#install-mcp). The local connector supports transcription, credit checks, voice discovery, speech synthesis, history and WAV downloads. It accepts your existing Skill sign-in or a scoped personal token. You can [download the desktop extension](https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.5.0/uydi-voice-1.5.0.mcpb) directly.
+To connect Codex, Claude Code, Cursor or Claude Desktop, follow the [MCP installation guide](https://uydi.com/api-docs#install-mcp). The local connector supports transcription, credit checks, voice discovery, speech synthesis, history and WAV downloads. It accepts your existing Skill sign-in or a scoped personal token. You can [download the desktop extension](https://uydi.com/downloads/uydi-voice-1.6.0.mcpb) directly.
 
 ## Use
 

@@ -10,6 +10,17 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const entry = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const audioUrl = '/api/v1/audio/tts/test-user/utterance-1.wav';
+const audio4 = 'uydi-audio-4-tts';
+const loadManifest = async name => JSON.parse(await readFile(new URL('../' + name, import.meta.url), 'utf8'));
+
+test('MCP package and registry metadata agree on the version and artifact name', async () => {
+  const pkg = await loadManifest('package.json');
+  const lock = await loadManifest('npm-shrinkwrap.json');
+  const extension = await loadManifest('manifest.json');
+  const registry = await loadManifest('server.json');
+  for (const item of [lock, lock.packages[''], extension, registry]) assert.equal(item.version, pkg.version);
+  assert.ok(registry.packages[0].identifier.endsWith('/v' + pkg.version + '/uydi-voice-' + pkg.version + '.mcpb'));
+});
 
 test('stdio tools use the authenticated API and write validated WAVs', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'uydi-mcp-test-'));
@@ -45,7 +56,8 @@ test('stdio tools use the authenticated API and write validated WAVs', async t =
       }
       case '/api/v1/transcriptions/job-1': return json({ transcription: transcript });
       case '/api/v1/credits': return json({ balance: 100, plan: 'free', pricing: { ttsUnitChars: 10 }, ledger: ['private detail'] });
-      case '/api/v1/system-voices': return json({ voices: [{ id: 'voice-en' }], nextCursor: 1 });
+      case '/api/v1/voices/models': return json({ defaultModel: 'uydi-audio-3.1-tts-flash', models: [{ id: audio4, languages: ['zh-yue', 'en-gb'] }] });
+      case '/api/v1/system-voices': return json({ voices: [{ id: url.searchParams.get('model') === audio4 ? 'q4-longanhuan' : 'voice-en' }], nextCursor: 1 });
       case '/api/v1/voices': return json({ error: 'Missing scope' }, 403);
       case '/api/v1/synthesize': return json({ status: 'pending' }, 202);
       case '/api/v1/operations/synthesize/retry-key': return json({ status: 'completed', response: { synthesis: { audioUrl } } });
@@ -73,7 +85,9 @@ test('stdio tools use the authenticated API and write validated WAVs', async t =
   }
   const client = await connect();
   const definitions = (await client.listTools()).tools;
-  assert.equal(definitions.length, 12);
+  assert.equal(client.getServerVersion().version, (await loadManifest('package.json')).version);
+  assert.equal(definitions.length, 13);
+  assert.equal(definitions.find(tool => tool.name === 'uydi_voice_models').annotations.readOnlyHint, true);
   assert.equal(definitions.find(tool => tool.name === 'uydi_synthesize').annotations.readOnlyHint, false);
   const call = async (name, args = {}) => {
     const result = await client.callTool({ name: 'uydi_' + name, arguments: args });
@@ -81,10 +95,19 @@ test('stdio tools use the authenticated API and write validated WAVs', async t =
     return JSON.parse(result.content[0].text);
   };
   assert.deepEqual(await call('credits'), { balance: 100, plan: 'free', pricing: { ttsUnitChars: 10 } });
+  const models = await call('voice_models');
+  assert.equal(models.defaultModel, 'uydi-audio-3.1-tts-flash');
+  assert.equal(models.models[0].id, audio4);
+  const presets = await call('find_voices', { model: audio4, language: 'zh-yue', limit: 1 });
+  assert.equal(presets.voices[0].id, 'q4-longanhuan');
+  const filters = new URL(calls.at(-1).path, origin).searchParams;
+  assert.equal(filters.get('model'), audio4);
+  assert.equal(filters.get('language'), 'zh-yue');
   await call('find_voices', { search: 'warm & calm', language: 'en', limit: 1, cursor: 2 });
   const query = new URL(calls.at(-1).path, origin).searchParams;
   assert.equal(query.get('search'), 'warm & calm');
   assert.equal(query.get('cursor'), '2');
+  assert.ok(!query.has('model'));
   const denied = await client.callTool({ name: 'uydi_my_voices', arguments: {} });
   assert.ok(denied.isError);
   assert.match(denied.content[0].text, /permission/);
@@ -93,6 +116,31 @@ test('stdio tools use the authenticated API and write validated WAVs', async t =
   assert.equal(calls.at(-1).key, 'retry-key');
   assert.deepEqual(JSON.parse(calls.at(-1).body), { text: 'Hello', voiceId: 'voice-en', voiceType: 'system', language: 'en' });
   assert.equal((await call('synthesis_status', { idempotencyKey: 'retry-key' })).response.synthesis.audioUrl, audioUrl);
+  const timed = {
+    voiceId: 'q4-longanhuan', voiceType: 'system', model: audio4, language: 'zh-yue',
+    text: '我哋約好咗<strong>聽日</strong>下晝三點見。',
+    settings: { duration: 3.5, rate: 1, wordTimestamps: true, inputMode: 'text', instruction: '轻松自然' },
+  };
+  const clone = { ...timed, voiceType: 'user', voiceId: 'test-clone', language: 'zh-cmn-tw',
+    text: '今天下午三點見。', settings: { duration: 0, speechMode: 'similarity', pitch: 1, volume: 50 } };
+  for (const body of [timed, clone]) {
+    const idempotencyKey = 'saved-key-' + body.voiceType;
+    assert.equal((await call('synthesize', { ...body, idempotencyKey })).status, 'pending');
+    assert.equal(calls.at(-1).key, idempotencyKey);
+    assert.deepEqual(JSON.parse(calls.at(-1).body), body);
+  }
+  const beforeInvalid = calls.length;
+  for (const invalid of [
+    { settings: { duration: -1 } }, { settings: { duration: 60.1 } }, { settings: { duration: '5' } },
+    { settings: { speechMode: 'similarity' } }, { settings: { speechMode: 'invalid' } },
+    { settings: { speech_mode: 'similarity' } }, { duration: 5 }, { language: 'all' },
+    { model: 'uydi-audio-3.1-tts-flash' }, { voiceId: 'q31-flash-beth' },
+    { ...clone, model: 'uydi-audio-3.1-tts-flash' },
+  ]) {
+    const response = await client.callTool({ name: 'uydi_synthesize', arguments: { ...timed, idempotencyKey: 'no-spend-key', ...invalid } });
+    assert.ok(response.isError, JSON.stringify(invalid));
+  }
+  assert.equal(calls.length, beforeInvalid);
   assert.equal((await call('history', { limit: 1 })).syntheses.length, 1);
   const saved = await call('download_wav', { audioUrl });
   assert.equal(saved.bytes, wav.length);
