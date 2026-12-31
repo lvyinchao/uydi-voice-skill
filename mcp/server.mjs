@@ -19,7 +19,22 @@ if ((base.protocol !== 'https:' && !(loopback && base.protocol === 'http:')) ||
 }
 const credentialsFile = join(process.env.UYDI_CONFIG_DIR || join(homedir(), '.uydi'), 'credentials.json');
 const outputDirectory = resolve(process.env.UYDI_OUTPUT_DIR || join(homedir(), 'Downloads', 'Uydi'));
-const language = z.enum(['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'pt', 'th', 'id', 'vi', 'es', 'it', 'ms', 'fil', 'ar']);
+const audio4 = 'uydi-audio-4-tts';
+const model = z.string().max(100).regex(/^uydi-(?:audio|echo)-[a-z0-9.-]+$/)
+  .describe('Public model ID from uydi_voice_models, e.g. uydi-audio-4-tts. Must match the selected voice.');
+// The live catalog owns the supported combinations, including regional and dialect codes.
+const language = z.string().regex(/^(?!all$)[a-z]{2,3}(?:-[a-z]{2,4}){0,2}$/)
+  .describe('Lowercase code listed for this voice, e.g. en, zh, zh-yue, zh-cmn-tw or en-gb.');
+const settings = z.strictObject({
+  duration: z.number().min(0).max(60).optional().describe('UYDI 4 target in seconds. Fractions allowed. Omit or use 0 for automatic timing. Keep rate at 1 for timing.'),
+  speechMode: z.enum(['prosody', 'similarity']).optional().describe('UYDI 4 defaults to prosody. Only a UYDI 4 clone can use similarity to match the sample’s rhythm and tone.'),
+  instruction: z.string().trim().max(500).optional().describe('Delivery direction. For UYDI 4 use up to 100 units, counting Han characters twice.'),
+  rate: z.number().min(0.5).max(2).optional(),
+  pitch: z.number().min(0.5).max(2).optional(),
+  volume: z.number().min(0).max(100).optional(),
+  inputMode: z.enum(['text', 'ssml']).optional(),
+  wordTimestamps: z.boolean().optional(),
+}).describe('Optional speech controls. Check the selected voice’s speechCapabilities before use.');
 const key = z.string().regex(/^[A-Za-z0-9._:-]{8,200}$/).describe('A stable key saved for this request. Reuse it on retries with exactly the same arguments.');
 const recording = z.string().regex(/^\/api\/v1\/audio\/tts\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.wav$/).describe('Copy the relative WAV audioUrl returned by Uydi synthesis or speech history.');
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
@@ -79,7 +94,7 @@ async function saveWav(path, signal) {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'uydi-voice', version: '1.5.0' }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: 'uydi-voice', version: '1.6.0' }, { capabilities: { tools: {} } });
   function tool(name, description, inputSchema, run, annotations = readOnly) {
     server.registerTool(name, { description, inputSchema, annotations }, async (args, ctx) => {
       const timeout = AbortSignal.timeout(240_000);
@@ -97,8 +112,10 @@ serveStdio(() => {
     const { balance, plan, pricing } = await request('/api/v1/credits', signal);
     return { balance, plan, pricing };
   });
-  tool('uydi_find_voices', 'Search the system voice catalog. Use nextCursor for the next page. Requires voices:read.',
-    z.object({ language: z.union([language, z.literal('all')]).default('all'), search: z.string().max(120).optional(),
+  tool('uydi_voice_models', 'List the default voice model, public IDs, supported languages, controls and voice types. Free. Requires voices:read.',
+    z.object({}), (_, signal) => request('/api/v1/voices/models', signal));
+  tool('uydi_find_voices', 'Search system voices by model and language. Use uydi-audio-4-tts for UYDI 4 voices (q4- IDs). Use nextCursor for the next page. Requires voices:read.',
+    z.object({ model: model.optional(), language: z.union([language, z.literal('all')]).default('all'), search: z.string().max(120).optional(),
       limit: z.number().int().min(1).max(100).default(20), cursor: z.number().int().nonnegative().optional() }),
     (args, signal) => request('/api/v1/system-voices?' + new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)])), signal));
   tool('uydi_my_voices', 'List voices in the signed-in user’s library. Requires voices:read.', z.object({}),
@@ -108,10 +125,23 @@ serveStdio(() => {
       const { syntheses } = await request('/api/v1/syntheses', signal);
       return { syntheses: syntheses.slice(0, limit) };
     });
-  tool('uydi_synthesize', 'Generate speech using Uydi credits. Requires synthesis:write. Select a compatible language for the voice. Save the key before calling. After a timeout or pending result, call uydi_synthesis_status with that key.',
-    z.object({ voiceId: z.string().min(1).max(160), voiceType: z.enum(['system', 'user']), language,
-      text: z.string().trim().min(1).max(2000), idempotencyKey: key }),
-    ({ idempotencyKey, ...body }, signal) => request('/api/v1/synthesize', signal, { body, idempotencyKey }),
+  tool('uydi_synthesize', 'Generate speech using credits. Requires synthesis:write. Use a compatible voice and language. UYDI 4 supports timed speech and emphasis. Save the key first. After a timeout or pending result, call uydi_synthesis_status with that key.',
+    z.strictObject({ voiceId: z.string().min(1).max(160), voiceType: z.enum(['system', 'user']), language,
+      model: model.optional(), settings: settings.optional(),
+      text: z.string().trim().min(1).max(2000).describe('Script or message. In UYDI 4 plain text, mark emphasis with <strong>this word</strong>.'), idempotencyKey: key }),
+    ({ idempotencyKey, ...body }, signal) => {
+      const system = body.voiceType === 'system';
+      const preset4 = system && body.voiceId.startsWith('q4-');
+      if (system && body.model && preset4 !== (body.model === audio4))
+        throw new Error('Select a matching preset. UYDI 4 system voice IDs start with q4-.');
+      if (body.settings?.speechMode === 'similarity' && system)
+        throw new Error('Similarity requires a personal voice cloned with UYDI 4.');
+      // Personal voice bindings are checked by the API. A write-only token needs no extra read scope.
+      if ((body.settings?.duration || body.settings?.speechMode === 'similarity') &&
+          (body.model ? body.model !== audio4 : system && !preset4))
+        throw new Error('Target duration and similarity require a UYDI 4 voice.');
+      return request('/api/v1/synthesize', signal, { body, idempotencyKey });
+    },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   tool('uydi_synthesis_status', 'Recover the result of a previous speech request. Free. Requires synthesis:write.',
     z.object({ idempotencyKey: key }), ({ idempotencyKey }, signal) => request('/api/v1/operations/synthesize/' + encodeURIComponent(idempotencyKey), signal));

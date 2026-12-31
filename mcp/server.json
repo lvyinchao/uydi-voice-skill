@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.lvyinchao/uydi-voice",
   "title": "Uydi Voice",
-  "description": "Transcribe recordings, find voices, check credits, synthesize speech and save WAV audio.",
-  "version": "1.5.0",
+  "description": "Find voices, create timed speech with UYDI 4, save WAVs and transcribe recordings.",
+  "version": "1.6.0",
   "websiteUrl": "https://uydi.com/api-docs#install-mcp",
   "repository": {
     "url": "https://github.com/lvyinchao/uydi-voice-skill",
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.5.0/uydi-voice-1.5.0.mcpb",
-      "fileSha256": "39897908435493122ebe63a8d3c3415bacf850f629c0849d8651251d5b0d2343",
+      "identifier": "https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.6.0/uydi-voice-1.6.0.mcpb",
+      "fileSha256": "10bd641b1f3aa06df487472df03c3fb8bb68ef382ee81f1e512a3a33c8f8fe2e",
       "transport": {
         "type": "stdio"
       }

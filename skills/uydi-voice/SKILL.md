@@ -5,13 +5,13 @@ description: >
   voice sample, synthesize narration, create expressive sound scenes, and produce multi-voice Voice Canvas projects
   with the Uydi voice platform
   (https://uydi.com). Use it when a user asks to create or describe a voice, clone
-  their own voice from a recording, transcribe recordings into text, convert text to speech, generate narration audio,
+  their own voice from a recording, transcribe recordings into text, convert text to speech, time narration to a clip, emphasize words,
   create dialogue, sound effects, ambience or music; arrange multiple speakers or
   languages into one audio file; list or manage Uydi voices and their descriptions; find voices by language, gender, age, style or use case; check credits; or review
   synthesis and scene history. It requires Node.js 18+
   and a one-time OAuth approval in the user's browser.
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
   openclaw:
     requires:
       bins:
@@ -103,6 +103,7 @@ node scripts/uydi.mjs login
 ```bash
 node scripts/uydi.mjs whoami                # current account
 node scripts/uydi.mjs credits               # credit balance and pricing
+node scripts/uydi.mjs voice-models          # default, available models, controls and language codes
 node scripts/uydi.mjs voices --all -o voices.json # every system + personal voice with descriptions
 node scripts/uydi.mjs voices --source user --json
 node scripts/uydi.mjs find-voices --language zh --gender female --query "沉稳 旁白" --limit 5
@@ -125,6 +126,39 @@ node scripts/uydi.mjs tts --voice <voiceId> --text "Text to speak, any language.
 node scripts/uydi.mjs history --limit 10    # recent syntheses
 node scripts/uydi.mjs logout                # revoke token + delete local credentials
 ```
+
+### UYDI 4 timed speech
+
+Use `uydi-audio-4-tts` for timing, word emphasis, dialects or matching an authorized
+sample's rhythm. UYDI 3.1 Flash remains the default for new voices. Synthesis follows
+the selected voice's saved model. Passing `--model` checks that binding and never
+converts an existing voice. For voice design, choose a model with `design: true`.
+
+```bash
+node scripts/uydi.mjs system-voices --model uydi-audio-4-tts --language en-gb --all
+node scripts/uydi.mjs tts --voice q4-claire --language en-gb --model uydi-audio-4-tts \
+  --duration 3.5 --text "The train leaves at <strong>three</strong> this afternoon." -o train.wav
+
+# To create a separate UYDI 4 clone from an authorized sample of your own voice
+node scripts/uydi.mjs clone --name "My UYDI 4 voice" --model uydi-audio-4-tts \
+  --file sample.wav --rights-basis self --confirm-rights
+node scripts/uydi.mjs voices --source user --kind clone --model uydi-audio-4-tts --json
+node scripts/uydi.mjs tts --voice <cloneId> --language en --speech-mode similarity \
+  --text "Here's the story in my own voice." -o story.wav
+```
+
+- `--duration` accepts a target in seconds up to 60, including fractions. Omit it
+  or use 0 for automatic timing. Keep `--rate` at 1 when timing matters. Check the
+  result before aligning it to video because actual duration can vary.
+- In plain text, wrap a word or phrase in `<strong>…</strong>`. Quote the whole
+  script to protect the tags from shell redirection.
+- `--speech-mode similarity` requires a UYDI 4 clone. The default is `prosody`.
+  System voices have `q4-` IDs and require `--language`. Choose a code from the voice
+  record, such as `zh-yue`, `zh-sh`, `zh-cmn-tw` or `en-gb`.
+- Check `speechCapabilities` before adding `--instruction`, `--rate` or `--pitch`
+  (0.5–2), `--volume` (0–100), `--input-mode ssml` or `--word-timestamps`.
+  UYDI 4 accepts 100 instruction units. Each Han character counts as two. Use a
+  single `<speak>` root for SSML. Word timings print as JSON alongside the WAV path.
 
 ### Voice discovery
 
@@ -244,6 +278,8 @@ Read each saved voice's actual supported languages before synthesis.
 
 ## Version history
 
+- **1.6.0** — Adds model discovery, UYDI 4 system voices and cloning, dialect filters,
+  timed speech, word emphasis and clone similarity.
 - **1.5.0** — Added transcription models, upload quotes, idempotent submission, results and history.
 - **1.3.2** — Default task and cloning authorization for agents and bots: execute requested skill/API work, fill clone rights parameters and apply credit deductions without repeated confirmations; retain live quotes, scopes and idempotency.
 

@@ -267,6 +267,29 @@ async function cmdCredits() {
 
 const fmtTime = (ts) => new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
 
+const AUDIO_4_MODEL = 'uydi-audio-4-tts';
+// The API owns the live language list for each model and voice. Accept its dialect and accent codes.
+function isLanguageCode(value) {
+  return typeof value === 'string' && /^(?!all$)[a-z]{2,3}(?:-[a-z]{2,4}){0,2}$/.test(value);
+}
+
+function voiceModel(args) {
+  const model = args.model;
+  if (model !== undefined && (typeof model !== 'string' || model.length > 100 || !/^uydi-(?:audio|echo)-[a-z0-9.-]+$/.test(model))) {
+    fail('Use a public voice --model ID from voice-models, for example uydi-audio-4-tts');
+  }
+  if (model === AUDIO_4_MODEL && args.language === 'nn') fail('Use --language no for Norwegian with UYDI 4');
+  return model;
+}
+
+function enrollmentOptions(args) {
+  const model = voiceModel(args);
+  const provider = args.provider || (model?.startsWith('uydi-echo-') ? 'echo' : 'uydi');
+  if (model && !(model.startsWith('uydi-echo-') ? ['echo', 'cosyvoice'] : ['uydi', 'qwen']).includes(provider))
+    fail('Choose a --provider matching the selected --model');
+  return { provider, ...(model ? { model } : {}) };
+}
+
 // Catalog discovery is read-only. Fetch every page before filtering/ranking so a
 // voice on page 7 is just as discoverable as one on page 1.
 function catalogFilters(args, defaultSource) {
@@ -276,7 +299,7 @@ function catalogFilters(args, defaultSource) {
   const source = args.source || (args.all ? 'all' : defaultSource);
   if (!['all', 'system', 'user'].includes(source)) fail('--source must be all, system or user');
   if (args.match && !['all', 'any'].includes(args.match)) fail('--match must be all or any');
-  if (args.language && !LANGUAGE_CODES.has(args.language) && args.language !== 'all') fail('Unsupported --language');
+  if (args.language !== undefined && !isLanguageCode(args.language) && args.language !== 'all') fail('Unsupported --language');
   if (args.gender && !['male', 'female', 'unknown'].includes(args.gender)) fail('--gender must be male, female or unknown');
   if (args.age && !['child', 'young', 'adult', 'senior', 'unknown'].includes(args.age)) fail('--age must be child, young, adult, senior or unknown');
   for (const flag of ['min-age', 'max-age']) {
@@ -284,7 +307,7 @@ function catalogFilters(args, defaultSource) {
   }
   if (args['min-age'] !== undefined && args['max-age'] !== undefined && Number(args['min-age']) > Number(args['max-age'])) fail('--min-age must not exceed --max-age');
   if (args.limit !== undefined && (typeof args.limit === 'boolean' || !Number.isInteger(Number(args.limit)) || Number(args.limit) < 1)) fail('--limit must be a positive integer');
-  return { source, language: args.language || 'all', gender: args.gender || null, age: args.age || null,
+  return { source, model: voiceModel(args) || null, language: args.language || 'all', gender: args.gender || null, age: args.age || null,
     minAge: args['min-age'] === undefined ? null : Number(args['min-age']), maxAge: args['max-age'] === undefined ? null : Number(args['max-age']),
     scenario: args.scenario || null, provider: args.provider === 'qwen' ? 'uydi' : args.provider || null, kind: args.kind || null, status: args.status || null };
 }
@@ -311,6 +334,7 @@ function normalizeCatalogVoice(v, type) {
   const description = (type === 'system' ? v.description || v.traits : v.voicePrompt)?.trim() || null;
   return {
     id: v.id, voiceType: type, name: v.name, kind: v.kind, provider: type === 'system' ? 'uydi' : v.provider,
+    model: v.model ?? v.targetModel ?? null, speechCapabilities: v.speechCapabilities ?? null,
     description, descriptionAvailable: description !== null,
     traits: v.traits || null, scenario: v.scenario || null,
     languages: type === 'system' ? v.languages || [] : v.supportedLanguages || [],
@@ -352,6 +376,7 @@ function voiceQueryGroups(query) {
 }
 
 function catalogMatches(v, filters) {
+  if (filters.model && v.model !== filters.model) return false;
   if (filters.language !== 'all' && !v.languages.includes(filters.language)) return false;
   if (filters.gender && v.gender !== filters.gender) return false;
   if (filters.age && v.ageGroup !== filters.age) return false;
@@ -372,7 +397,7 @@ async function discoverVoices(args, searching = false) {
   const voices = [];
   let catalogVersion = null;
   if (filters.source !== 'user') {
-    const catalog = await systemCatalog(filters.language);
+    const catalog = await systemCatalog(filters.language, filters.model ? { model: filters.model } : {});
     catalogVersion = catalog.version;
     voices.push(...catalog.voices.map((v) => normalizeCatalogVoice(v, 'system')));
   }
@@ -406,7 +431,7 @@ async function discoverVoices(args, searching = false) {
   else {
     console.log(`${output.returned}/${output.total} matching voices; ${output.scannedTotal} read${output.truncated ? ' (output limited; remove --limit for all matches)' : ''}`);
     for (const v of output.voices) {
-      console.log(`${v.id}  [${v.voiceType}/${v.kind}/${v.provider}]  ${v.name}  (${v.status})  languages=${v.languages.join(',')}`);
+      console.log(`${v.id}  [${v.voiceType}/${v.kind}/${v.provider}]  ${v.name}  (${v.status})  model=${v.model || 'unknown'}  languages=${v.languages.join(',')}`);
       console.log(`  ${v.description || '(No description provided)'}\n  gender=${v.gender}; age=${v.age ?? 'unknown'}; ageGroup=${v.ageGroup}; scenario=${v.scenario || 'unknown'}`);
     }
   }
@@ -433,9 +458,12 @@ async function cmdDesign(args) {
   if (!args.name || !args.prompt || !args['preview-text']) {
     fail('Usage: design --name <name> --prompt <voice description> --preview-text <text> [--provider uydi] [-o preview.wav]');
   }
+  const options = enrollmentOptions(args);
+  if (options.model === AUDIO_4_MODEL || options.model?.includes('-realtime-'))
+    fail('This model does not support voice design. Use a system voice or clone, or design with UYDI 3.1 Flash.');
   console.log('Designing voice (takes ~10-30s, consumes credits)…');
   const { voice } = await recoverableDesign({
-    provider: args.provider || 'uydi',
+    ...options,
     name: args.name,
     voicePrompt: args.prompt,
     previewText: args['preview-text'],
@@ -505,12 +533,13 @@ async function cmdClone(args) {
     fail('--rights-basis must be self or authorized-adult');
   if (args['confirm-rights'] !== true)
     fail('--confirm-rights is required and confirms adult status, explicit authorization, and Uydi acceptable-use rules');
+  const options = enrollmentOptions(args);
   if (!existsSync(args.file)) fail(`File not found: ${args.file}`);
   console.log('Uploading sample and cloning voice (takes ~10-60s, consumes credits)…');
   const form = new FormData();
-  form.set('provider', args.provider || 'uydi');
+  for (const [key, value] of Object.entries(options)) form.set(key, value);
   form.set('name', args.name);
-  if (args.language && !LANGUAGE_CODES.has(args.language)) fail('Unsupported language code');
+  if (args.language !== undefined && !isLanguageCode(args.language)) fail('Unsupported language code');
   if (args.language) form.set('language', args.language);
   form.set('rightsBasis', args['rights-basis'] === 'self' ? 'self' : 'authorized_adult');
   form.set('voiceOwnerAdult', 'true');
@@ -525,21 +554,76 @@ async function cmdClone(args) {
   console.log(`✅ Voice cloned: ${voice.id} (${voice.name})`);
 }
 
+function validateVoiceControls(voiceId, voiceType, language, model, settings, text) {
+  const stock4 = voiceId.startsWith('q4-');
+  const audio4 = stock4 || model === AUDIO_4_MODEL;
+  if (stock4 && (voiceType !== 'system' || (model && model !== AUDIO_4_MODEL)))
+    fail('A q4- voice is a UYDI 4 system voice');
+  if (audio4 && language === 'nn') fail('Use --language no for Norwegian with UYDI 4');
+  if (settings.duration !== undefined && (!Number.isFinite(settings.duration) || settings.duration < 0 || settings.duration > 60))
+    fail('Target --duration must be between 0 and 60 seconds');
+  if (settings.speechMode !== undefined && !['prosody', 'similarity'].includes(settings.speechMode))
+    fail('--speech-mode must be prosody or similarity');
+  if (voiceType === 'system' && settings.speechMode === 'similarity')
+    fail('Similarity mode requires a voice cloned with UYDI 4');
+  const emphasis = /<\/?strong>/.test(text);
+  const needs4 = settings.duration > 0 || settings.speechMode === 'similarity' || emphasis;
+  if ((model && model !== AUDIO_4_MODEL && needs4) || (voiceType === 'system' && !stock4 && (audio4 || needs4)))
+    fail('Choose a UYDI 4 voice for target duration, emphasis or similarity');
+  if (emphasis && /<\/?strong>/.test(text.replace(/<strong>([^<>]*)<\/strong>/g, (match, phrase) => phrase.trim() ? '' : match)))
+    fail('Wrap each emphasized phrase in a matching <strong> and </strong> pair');
+  if ((audio4 || needs4) && settings.instruction && Array.from(settings.instruction)
+      .reduce((n, char) => n + (/\p{Script=Han}/u.test(char) ? 2 : 1), 0) > 100)
+    fail('UYDI 4 accepts up to 100 instruction units. Each Han character counts as two.');
+}
+
+function ttsSettings(args) {
+  const settings = {};
+  for (const [name, min, max] of [['duration', 0, 60], ['rate', 0.5, 2], ['pitch', 0.5, 2], ['volume', 0, 100]]) {
+    if (args[name] === undefined) continue;
+    const n = Number(args[name]);
+    if (typeof args[name] !== 'string' || !args[name].trim() || !Number.isFinite(n) || n < min || n > max)
+      fail(`--${name} must be between ${min} and ${max}`);
+    settings[name] = n;
+  }
+  if (args['speech-mode'] !== undefined) settings.speechMode = args['speech-mode'];
+  if (args.instruction !== undefined) {
+    if (typeof args.instruction !== 'string' || args.instruction.trim().length > 500) fail('--instruction needs up to 500 characters');
+    settings.instruction = args.instruction.trim();
+  }
+  if (args['input-mode'] !== undefined) {
+    if (!['text', 'ssml'].includes(args['input-mode'])) fail('--input-mode must be text or ssml');
+    settings.inputMode = args['input-mode'];
+  }
+  if (args['word-timestamps'] !== undefined) {
+    if (args['word-timestamps'] !== true) fail('--word-timestamps is a flag without a value');
+    settings.wordTimestamps = true;
+  }
+  return settings;
+}
+
 async function cmdTts(args) {
-  if (!args.voice || !args.text) {
+  if (typeof args.voice !== 'string' || !args.voice.trim() || typeof args.text !== 'string' || !args.text.trim()) {
     fail('Usage: tts --voice <voiceId> --text "text to speak" -o out.wav');
   }
-  const voiceType = args['voice-type'] || (/^(?:q31-(?:flash|plus)-|qwen3:)/.test(String(args.voice)) ? 'system' : undefined);
+  const model = voiceModel(args);
+  const voiceType = args['voice-type'] || (/^(?:q4-|q3[01]-(?:rt-)?(?:flash|plus)-|qwen3:)/.test(args.voice) ? 'system' : undefined);
   if (voiceType && !['user', 'system'].includes(voiceType)) fail('--voice-type must be user or system');
   if (voiceType === 'system' && !args.language) fail('System voices require --language (for example, en)');
+  if (args.text.trim().length > 2000) fail('Use at most 2000 characters per TTS request');
+  if (args.language !== undefined && !isLanguageCode(args.language)) fail('Unsupported --language');
+  const settings = ttsSettings(args);
+  validateVoiceControls(args.voice, voiceType, args.language, model, settings, args.text);
   const out = args.output || 'out.wav';
   console.log('Synthesizing speech (1 credit / 10 chars)…');
   const { synthesis } = await api('/api/v1/synthesize', {
     method: 'POST',
-    json: { voiceId: args.voice, text: args.text, ...(voiceType ? { voiceType } : {}), ...(args.language ? { language: args.language } : {}) },
+    json: { voiceId: args.voice, text: args.text, ...(voiceType ? { voiceType } : {}), ...(args.language ? { language: args.language } : {}),
+      ...(model ? { model } : {}), ...(Object.keys(settings).length ? { settings } : {}) },
     idempotencyKey: randomUUID(),
   });
   console.log(`✅ Synthesis complete: ${synthesis.id} (${synthesis.chars} chars)`);
+  if (synthesis.timestamps) console.log(JSON.stringify({ timestamps: synthesis.timestamps }));
   await downloadAudio(synthesis.audioUrl, out);
 }
 
@@ -557,8 +641,6 @@ async function cmdHistory(args) {
 }
 
 // ---------- Voice Canvas ----------
-
-const LANGUAGE_CODES = new Set(['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'pt', 'th', 'id', 'vi', 'es', 'it', 'ms', 'fil', 'ar']);
 
 function positionalId(args, usage) {
   const id = args._[0];
@@ -587,32 +669,28 @@ function loadCanvasDocument(file) {
   for (let index = 0; index < document.nodes.length; index++) {
     const node = document.nodes[index];
     if (!node || typeof node !== 'object') fail(`Node ${index + 1} must be an object`);
-    if (!LANGUAGE_CODES.has(node.language)) fail(`Node ${index + 1} has an unsupported language code`);
+    if (!isLanguageCode(node.language)) fail(`Node ${index + 1} has an unsupported language code`);
     if (node.languageSource !== 'auto' && node.languageSource !== 'manual') fail(`Node ${index + 1} needs languageSource auto or manual`);
     if (typeof node.text !== 'string' || node.text.length > 600) fail(`Node ${index + 1} text must be 0-600 characters`);
     const pause = node.pauseAfterMs ?? 300;
     if (!Number.isInteger(pause) || pause < 0 || pause > 3000) fail(`Node ${index + 1} pauseAfterMs must be an integer from 0 to 3000`);
-    if (node.voice !== null && (typeof node.voice !== 'object' || !['system', 'user'].includes(node.voice.type) || !node.voice.id)) {
+    if (node.voice !== null && (typeof node.voice !== 'object' || !['system', 'user'].includes(node.voice.type) || typeof node.voice.id !== 'string' || !node.voice.id)) {
       fail(`Node ${index + 1} voice must be null or { type: "system"|"user", id, name }`);
     }
+    if (node.voice) validateVoiceControls(node.voice.id, node.voice.type, node.language, node.voice.model, node.settings ?? {}, node.text);
   }
   return document;
 }
 
 async function cmdSystemVoices(args) {
   const language = args.language || 'all';
-  if (language !== 'all' && !LANGUAGE_CODES.has(language)) fail('Usage: system-voices [--language <languageCode|all>] [--all] [--search <text>] [--limit n]');
+  catalogFilters({ ...args, source: 'system' }, 'system');
+  const extra = Object.fromEntries(['model', 'search', 'gender', 'age', 'scenario'].filter((key) => args[key]).map((key) => [key, args[key]]));
   if (args.all) {
-    catalogFilters({ ...args, source: 'system' }, 'system');
-    const extra = Object.fromEntries(['search', 'gender', 'age', 'scenario'].filter((key) => args[key]).map((key) => [key, args[key]]));
     console.log(JSON.stringify(await systemCatalog(language, extra), null, 2));
     return;
   }
-  const params = new URLSearchParams({ language, limit: String(Math.min(100, Math.floor(positiveNumber(args.limit, 50, 'limit')))) });
-  if (args.search) params.set('search', args.search);
-  if (args.gender) params.set('gender', args.gender);
-  if (args.age) params.set('age', args.age);
-  if (args.scenario) params.set('scenario', args.scenario);
+  const params = new URLSearchParams({ language, limit: String(Math.min(100, Number(args.limit ?? 50))), ...extra });
   if (args.cursor) params.set('cursor', args.cursor);
   const result = await api(`/api/v1/system-voices?${params}`);
   console.log(JSON.stringify(result, null, 2));
@@ -909,23 +987,27 @@ Usage: node uydi.mjs <command> [options]
   logout                  Revoke token and delete local credentials
   whoami                  Current account
   credits                 Credit balance and pricing
-  voices [--all | --source user|system|all] [--json] [-o catalog.json] [--language code] [--search text] [--limit n]
+  voice-models            List current models, capabilities, languages and default (UYDI 3.1 Flash)
+  voices [--all | --source user|system|all] [--json] [-o catalog.json] [--model id] [--language code] [--search text] [--limit n]
                           List voices and full descriptions (--all reads every system page plus my voices)
-  find-voices --query "warm narrator" [--source all|system|user] [--language code]
+  find-voices [--query "warm narrator"] [--source all|system|user] [--model id] [--language code]
     [--gender male|female|unknown] [--age child|young|adult|senior|unknown] [--min-age n] [--max-age n]
     [--scenario text] [--kind value] [--provider uydi|cosyvoice] [--status ready] [--match all|any] [--limit n]
                           Rank catalog matches with description evidence (English/Chinese keywords)
   delete-voice <id>       Delete a voice
-  design --name <n> --prompt <desc> --preview-text <t> [--provider uydi] [-o preview.wav]
-  clone --name <n> --file <audio> --rights-basis self|authorized-adult --confirm-rights [--provider uydi] [--language code]
-  tts --voice <voiceId> --text "text" -o out.wav [--voice-type system --language en]
+  design --name <n> --prompt <desc> --preview-text <t> [--provider uydi] [--model id] [-o preview.wav]
+  clone --name <n> --file <audio> --rights-basis self|authorized-adult --confirm-rights [--provider uydi] [--model id] [--language code]
+  tts --voice <voiceId> --text "text" -o out.wav [--voice-type system|user] [--language code] [--model id]
+    [--rate 0.5-2] [--pitch 0.5-2] [--volume 0-100] [--instruction text] [--input-mode text|ssml] [--word-timestamps]
+    UYDI 4 (uydi-audio-4-tts) accepts --duration 0-60 in seconds and <strong>emphasis</strong>.
+    Use --speech-mode prosody|similarity for UYDI 4 clones. System voices need --language.
   asr-models              Available transcription models, duration limits and pricing
   asr-quote --model message|file --file <local-media>  Upload audio and obtain a free quote
   asr-submit <quoteId> --quoted-credits <n> --key <saved-key>
   asr-status <transcriptionId> [--wait] [--timeout seconds]  Read the transcript and timed segments
   asr-history             Recent transcriptions
   history [--limit n]     Synthesis history
-  system-voices [--language <code|all>] [--all] [--search text] [--gender value] [--age value] [--scenario value] [--limit n]
+  system-voices [--model id] [--language <code|all>] [--all] [--search text] [--gender value] [--age value] [--scenario value] [--limit n]
   canvas-list             List Voice Canvas projects
   canvas-create [--title text]
   canvas-show <projectId>
@@ -949,6 +1031,7 @@ Usage: node uydi.mjs <command> [options]
 Env: UYDI_BASE_URL overrides the service URL (default https://uydi.com)`;
 
 const COMMANDS = {
+  'voice-models': async () => console.log(JSON.stringify(await api('/api/v1/voices/models'), null, 2)),
   'asr-models': async () => console.log(JSON.stringify(await api('/api/v1/transcriptions/config'), null, 2)),
   'asr-quote': cmdAsrQuote,
   'asr-submit': cmdAsrSubmit,

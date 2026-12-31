@@ -17,6 +17,9 @@ node scripts/uydi.mjs voices --all --json
 node scripts/uydi.mjs voices --source user --json
 node scripts/uydi.mjs voices --source system --language en --json
 node scripts/uydi.mjs system-voices --all
+node scripts/uydi.mjs voice-models
+node scripts/uydi.mjs system-voices --model uydi-audio-4-tts --language zh-yue --all
+node scripts/uydi.mjs voices --all --model uydi-audio-4-tts --language zh-sh --json
 ```
 
 `voices` without flags keeps the personal-library view for compatibility. `--all` is
@@ -28,7 +31,7 @@ summary instead of dropping entries to fit a chat message.
 
 Each normalized result has `id`, `voiceType` (`system` or `user`), `name`, `description`,
 `descriptionAvailable`, `languages`, `gender`, `age`, `ageGroup`, `traits`, `scenario`,
-`kind`, `provider`, `status`, and a preview URL when available. Personal descriptions
+`kind`, `model`, `speechCapabilities`, `provider`, `status`, and a preview URL when available. Personal descriptions
 come from the account's saved voice prompt. Missing descriptions are `null`; missing
 age/gender metadata stays unknown. Do not invent an accent, emotion, age or timbre.
 
@@ -49,6 +52,7 @@ Search flags:
 | Flag | Meaning |
 | --- | --- |
 | `--source all\|system\|user` | Defaults to all for `find-voices` |
+| `--model <id>` | Exact public ID from `voice-models`, such as `uydi-audio-4-tts` |
 | `--language <code>` | Must be listed in the voice's supported languages |
 | `--gender male\|female\|unknown` | Structured catalog metadata |
 | `--age child\|young\|adult\|senior\|unknown` | Catalog age group |
@@ -62,8 +66,12 @@ Search flags:
 | `--limit n` | Output count after searching all pages; defaults to 10 |
 | `-o matches.json` | Save complete JSON results for the selected output limit |
 
-Language codes: `zh`, `en`, `ja`, `ko`, `fr`, `de`, `ru`, `pt`, `th`, `id`, `vi`, `es`,
-`it`, `ms`, `fil`, `ar`. Omit language or use `all` to browse every language.
+Omit language or use `all` to browse every language. Read each voice's `languages`
+to select a lowercase code. UYDI 4 supports regional codes including `en-gb`,
+`zh-yue`, `zh-yue-hk`, `zh-sh` and `zh-cmn-tw`. Use `no` for Norwegian on UYDI 4.
+When the brief calls for timing, check `speechCapabilities.duration`. For similarity,
+filter with `--source user --kind clone --model uydi-audio-4-tts` and verify
+`speechCapabilities.speechMode`. A model filter never changes a saved voice.
 
 The ranking is keyword-based with common Chinese/English expansions, not an audio
 similarity or semantic model. Hard filters must all match. By default, every query
@@ -87,4 +95,5 @@ the returned record. For synthesis/Canvas, select a `ready` voice and preserve i
 
 ```bash
 node scripts/uydi.mjs tts --voice q31-flash-beth --voice-type system --language en --text "Hello." -o beth.wav
+node scripts/uydi.mjs tts --voice q4-longanhuan --language zh-yue --model uydi-audio-4-tts --duration 2.5 --text "我哋<strong>聽日</strong>見。" -o huan.wav
 ```
