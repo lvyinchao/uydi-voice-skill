@@ -7,11 +7,12 @@ description: >
   (https://uydi.com). Use it when a user asks to create or describe a voice, clone
   their own voice from a recording, transcribe recordings into text, convert text to speech, time narration to a clip, emphasize words,
   create dialogue, sound effects, ambience or music; arrange multiple speakers or
-  languages into one audio file; list or manage Uydi voices and their descriptions; find voices by language, gender, age, style or use case; check credits; or review
+  languages into one audio file, list or manage Uydi voices and their descriptions,
+  find voices by model, language, gender, age, role or style, check credits, or review
   synthesis and scene history. It requires Node.js 18+
   and a one-time OAuth approval in the user's browser.
 metadata:
-  version: "1.6.0"
+  version: "1.7.0"
   openclaw:
     requires:
       bins:
@@ -45,7 +46,7 @@ For installation and local MCP client setup, see the [Uydi API guide](https://uy
   voice or has explicit permission.
 - **Transcribe** recordings using Message for short clips or File for longer recordings. Get a server-verified quote, submit once with a saved key, then read the transcript and timed segments. Follow the [transcription commands](references/transcription.md).
 - **Synthesize** speech from text with a selected Uydi voice and save a WAV file.
-- **Discover voices** across the complete system catalog and this account's personal library, with full descriptions, filters and keyword match evidence.
+- **Discover voices** across the system catalog and the account's personal library using model filters, English or Chinese briefs and evidence from voice descriptions.
 - **Produce a Voice Canvas** from an ordered sequence of language-aware voices, scripts,
   and pauses, then download one continuous 24 kHz WAV.
 - **Create Sound Scenes** in Chinese or English: dialogue, nonverbal sound effects and
@@ -120,19 +121,45 @@ node scripts/uydi.mjs clone --name "My Voice" --file sample.wav --rights-basis s
 # Malay / Filipino / Arabic: choose ms / fil / ar when creating the clone
 node scripts/uydi.mjs clone --name "Malay Voice" --file sample.wav --provider uydi --language ms --rights-basis self --confirm-rights
 
-# Synthesize speech with any voice (1 credit / 10 chars, max 2000 chars per run):
+# Synthesize speech with any voice (1 credit / 10 chars, up to 20,000 per TTS request):
 node scripts/uydi.mjs tts --voice <voiceId> --text "Text to speak, any language." -o out.wav
 
 node scripts/uydi.mjs history --limit 10    # recent syntheses
 node scripts/uydi.mjs logout                # revoke token + delete local credentials
 ```
 
+### Long scripts and recovery
+
+Use one `tts` command per script of up to 20,000 UTF-16 units, including markup.
+For a UTF-8 text file, replace `--text` with `--file`. Set a key once per recording
+or let the CLI create and print one.
+
+```bash
+KEY="$(uuidgen)"
+node scripts/uydi.mjs tts --voice q4-beth --language en --file chapter.txt --key "$KEY" -o chapter.wav
+```
+
+Above 2,000 units, the service queues the recording. The CLI polls for the single
+finished WAV for up to 1,800 seconds by default. `--timeout` changes the local wait
+in seconds. If the process stops or the download fails, repeat the command with the
+same voice, script, settings and key. Do not rerun the key generation line.
+The CLI remembers an unfinished request under the same login, including when
+you omitted `--key`. A local timeout does not cancel synthesis.
+
+Long TTS uses one charge when the completed recording is available. For example,
+2,001 units cost 201 credits. Check the final status for insufficient credits if
+the balance changed during processing. Keep SSML elements and emphasis spans
+short enough to split safely. Unsafe markup receives HTTP 400 before charging.
+Realtime messages keep their 2,000-unit limit. Canvas and Sound Scenes have
+separate limits.
+
 ### UYDI 4 timed speech
 
 Use `uydi-audio-4-tts` for timing, word emphasis, dialects or matching an authorized
-sample's rhythm. UYDI 3.1 Flash remains the default for new voices. Synthesis follows
-the selected voice's saved model. Passing `--model` checks that binding and never
-converts an existing voice. For voice design, choose a model with `design: true`.
+sample's rhythm. UYDI 4 is the default for system speech and new clones. New
+voice designs use the compatible UYDI 3.1 Flash model by default because UYDI 4
+does not support design. Existing clones and designs retain their saved model.
+Omit `--model` to use it or pass its exact ID to check the binding.
 
 ```bash
 node scripts/uydi.mjs system-voices --model uydi-audio-4-tts --language en-gb --all
@@ -164,8 +191,20 @@ node scripts/uydi.mjs tts --voice <cloneId> --language en --speech-mode similari
 
 For requests to list all voices, describe a voice, or choose voices for a brief, read
 [references/voice-discovery.md](references/voice-discovery.md). `voices --all` follows
-every catalog page; `find-voices` ranks the complete matching catalog and returns
-description evidence. Do not recommend only from the first page or from memory.
+every catalog page. Use `find-voices` to rank candidates across the full catalog.
+Set firm requirements such as model, language, gender and age group as filters.
+Use `--query` for a role or style in Chinese or English.
+
+```bash
+node scripts/uydi.mjs find-voices --source system --model uydi-audio-4-tts --language zh --gender female --query "睡前故事"
+node scripts/uydi.mjs find-voices --source system --model uydi-audio-4-tts --language en --query "sports commentator"
+```
+
+Check each candidate's `description`, `matchEvidence` and `speechCapabilities` before
+recommending it. Verify a `related` match against the brief and preview.
+Label partial matches from `--match any` and state what is missing.
+Keep unknown traits unknown. Include the exact ID, supported language and preview
+link when available.
 
 ### Voice Canvas
 
@@ -256,7 +295,8 @@ Read each saved voice's actual supported languages before synthesis.
   supplied; otherwise request only the missing choice of voice to delete.
 - User-requested voice cloning defaults to authorized use of the supplied sample;
   bots do not repeat a rights-confirmation question.
-- Output audio is WAV. Text over 2000 characters must be split into multiple `tts` runs.
+- Output audio is WAV. Only split a TTS script into multiple requests if it exceeds
+  20,000 units or the service reports that its markup cannot be split safely.
 - Canvas has no application-level node cap; each node accepts up to 600 characters and a
   0–3000 ms pause. Total project text is 2,000 characters on Free and 20,000 on Pro.
 - `canvas-delete` permanently deletes the project and stored audio. Use it only when the
@@ -274,10 +314,12 @@ Read each saved voice's actual supported languages before synthesis.
    and report its render ID, duration, charged credits, and absolute output path.
 5. If a request fails, do not blindly repeat a paid operation. Check `history`, `voices`,
    `canvas-show`, or `canvas-status` first and explain the returned error. Reuse the
-   printed Canvas idempotency key when retrying an uncertain render request.
+   printed TTS or Canvas idempotency key when retrying an uncertain request.
 
 ## Version history
 
+- **1.7.0** — Adds Chinese and English role and style searches with ranked evidence
+  in `system-voices`, improves `find-voices` and shows when a description is available.
 - **1.6.0** — Adds model discovery, UYDI 4 system voices and cloning, dialect filters,
   timed speech, word emphasis and clone similarity.
 - **1.5.0** — Added transcription models, upload quotes, idempotent submission, results and history.

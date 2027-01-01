@@ -1,6 +1,6 @@
 {
   "name": "uydi-voice-mcp",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Local MCP server for the Uydi voice API",
   "type": "module",
   "bin": {

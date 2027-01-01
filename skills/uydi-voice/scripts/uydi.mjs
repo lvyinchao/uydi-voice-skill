@@ -5,6 +5,7 @@
  *
  * 用法：node uydi.mjs <command> [options]，详见 SKILL.md 或 `node uydi.mjs help`。
  */
+import { rankVoices } from './voice-search.mjs';
 import { createServer } from 'node:http';
 import { asrAudio, asrModelId } from './asr-audio.mjs';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
@@ -309,15 +310,19 @@ function catalogFilters(args, defaultSource) {
   if (args.limit !== undefined && (typeof args.limit === 'boolean' || !Number.isInteger(Number(args.limit)) || Number(args.limit) < 1)) fail('--limit must be a positive integer');
   return { source, model: voiceModel(args) || null, language: args.language || 'all', gender: args.gender || null, age: args.age || null,
     minAge: args['min-age'] === undefined ? null : Number(args['min-age']), maxAge: args['max-age'] === undefined ? null : Number(args['max-age']),
-    scenario: args.scenario || null, provider: args.provider === 'qwen' ? 'uydi' : args.provider || null, kind: args.kind || null, status: args.status || null };
+    scenario: args.scenario || null, provider: args.provider === 'qwen' ? 'uydi' : args.provider === 'cosyvoice' ? 'echo' : args.provider || null, kind: args.kind || null, status: args.status || null };
 }
 
 async function systemCatalog(language = 'all', extra = {}) {
   const entries = new Map();
-  let cursor = 0, version, total;
+  let cursor = 0, version, total, ranking;
   for (;;) {
     const params = new URLSearchParams({ language, limit: '100', cursor: String(cursor), ...extra });
     const page = await api(`/api/v1/system-voices?${params}`);
+    if (extra.query) {
+      checkRankedPage(page, extra.match);
+      ranking = { queryTerms: page.queryTerms, matchMode: page.matchMode };
+    }
     if (!Array.isArray(page.voices) || !Number.isInteger(page.total) || page.total < 0) fail('Invalid voice catalog response; no complete catalog was returned');
     if (version !== undefined && (page.version !== version || page.total !== total)) fail('Voice catalog changed while paging; retry the read-only command');
     version = page.version; total = page.total;
@@ -327,13 +332,13 @@ async function systemCatalog(language = 'all', extra = {}) {
     cursor = page.nextCursor;
   }
   if (entries.size !== total) fail('Incomplete voice catalog; retry the read-only command');
-  return { voices: [...entries.values()], version, total, nextCursor: null, completeCatalogRead: true };
+  return { ...ranking, voices: [...entries.values()], version, total, nextCursor: null, completeCatalogRead: true };
 }
 
 function normalizeCatalogVoice(v, type) {
   const description = (type === 'system' ? v.description || v.traits : v.voicePrompt)?.trim() || null;
   return {
-    id: v.id, voiceType: type, name: v.name, kind: v.kind, provider: type === 'system' ? 'uydi' : v.provider,
+    id: v.id, voiceType: type, name: v.name, nativeName: v.nativeName ?? null, kind: v.kind, provider: type === 'system' ? 'uydi' : v.provider,
     model: v.model ?? v.targetModel ?? null, speechCapabilities: v.speechCapabilities ?? null,
     description, descriptionAvailable: description !== null,
     traits: v.traits || null, scenario: v.scenario || null,
@@ -343,36 +348,11 @@ function normalizeCatalogVoice(v, type) {
   };
 }
 
-// These are keyword expansions, not inferred voice attributes. Evidence always
-// comes from the returned catalog description or structured metadata.
-const VOICE_SEARCH_TERMS = [
-  ['温柔', 'gentle', 'soft', '柔和', '轻柔'], ['温暖', 'warm', '暖心', '暖男'],
-  ['沉稳', 'steady', 'calm', '沉静'], ['平静', 'calm', 'relaxed', '舒缓'],
-  ['低沉', 'deep', 'low', '低音', '浑厚'], ['清亮', 'clear', 'bright', '清脆', '明亮'],
-  ['活泼', 'lively', 'energetic', 'cheerful', '阳光', '元气'],
-  ['沙哑', 'husky', 'hoarse', 'raspy'], ['磁性', 'resonant', 'rich'], ['气声', 'breathy', 'airiness'],
-  ['旁白', 'narrator', 'narration', '解说', '有声阅读', '有声书配音', '有声书', '讲述'], ['audiobook', '讲故事', 'storytelling'],
-  ['纪录片', 'documentary'], ['播客', 'podcast'], ['新闻', 'news', '播音'],
-  ['广告', 'advertising', 'commercial'], ['客服', 'customer service', '语音助手', 'assistant'],
-  ['可爱', 'cute', 'adorable', '萌'], ['成熟', 'mature'], ['童声', 'child', '儿童'],
-  ['老人', 'elderly', 'senior', '老年'], ['年轻', 'young', 'youthful'],
-  ['女声', 'female', 'woman', 'women', 'girl'], ['男声', 'male', 'man', 'men', 'boy'],
-];
-
-function voiceQueryGroups(query) {
-  let remaining = query.normalize('NFKC').toLocaleLowerCase();
-  const groups = [];
-  for (const words of VOICE_SEARCH_TERMS) {
-    const found = words.filter((word) => /[^\x00-\x7F]/.test(word) ? remaining.includes(word) : new RegExp(`\\b${word}\\b`, 'i').test(remaining));
-    if (found.length) {
-      groups.push({ term: found[0], words });
-      for (const word of found) remaining = remaining.replaceAll(word, ' ');
-    }
+function checkRankedPage(page, mode = 'all') {
+  if (page.matchMode !== mode || !Array.isArray(page.queryTerms) || !Array.isArray(page.voices)
+      || !page.voices.every(v => Array.isArray(v.matchEvidence))) {
+    fail('This API did not confirm ranked search. Use find-voices for local ranking.');
   }
-  for (const word of remaining.match(/[\p{L}\p{N}_:-]+/gu) || []) {
-    if (!['a', 'an', 'the', 'and', 'or', 'for', 'with', 'voice', 'voices', 'please', 'find'].includes(word)) groups.push({ term: word, words: [word] });
-  }
-  return groups;
 }
 
 function catalogMatches(v, filters) {
@@ -392,7 +372,8 @@ async function discoverVoices(args, searching = false) {
   const filters = catalogFilters(args, searching ? 'all' : 'user');
   const query = args.query || args.search || args._.join(' ');
   if (searching && !query && !Object.entries(filters).some(([key, value]) => !['source', 'language'].includes(key) && value !== null) && filters.language === 'all') fail('Use --query, --language, or another voice filter');
-  const groups = voiceQueryGroups(query);
+  if (query && (!query.trim() || query.trim().length > 240)) fail('Use 1 to 240 characters for --query');
+  if (args.match && !query) fail('--match requires a query');
   const matchMode = args.match || 'all';
   const voices = [];
   let catalogVersion = null;
@@ -405,21 +386,12 @@ async function discoverVoices(args, searching = false) {
     const result = await api('/api/v1/voices');
     voices.push(...result.voices.map((v) => normalizeCatalogVoice(v, 'user')));
   }
-  const matches = voices.filter((v) => catalogMatches(v, filters)).map((v) => {
-    if (!groups.length) return v;
-    const fields = [['name', v.name], ['id', v.id], ['description', v.description], ['scenario', v.scenario], ['gender', v.gender], ['ageGroup', v.ageGroup]];
-    const evidence = groups.flatMap((group) => {
-      const field = fields.find(([, value]) => value && group.words.some((word) => /[^\x00-\x7F]/.test(word)
-        ? String(value).toLocaleLowerCase().includes(word)
-        : new RegExp(`(^|[^a-z])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^a-z])`, 'i').test(String(value))));
-      return field ? [{ term: group.term, field: field[0], text: field[1] }] : [];
-    });
-    return { ...v, matchedTerms: evidence.map((e) => e.term), unmatchedTerms: groups.filter((g) => !evidence.some((e) => e.term === g.term)).map((g) => g.term), matchEvidence: evidence,
-      score: evidence.length + (query.toLocaleLowerCase() === v.id.toLocaleLowerCase() || query.toLocaleLowerCase() === v.name.toLocaleLowerCase() ? groups.length + 1 : 0) };
-  }).filter((v) => !groups.length || (matchMode === 'all' ? v.matchedTerms.length === groups.length : v.score > 0));
-  if (groups.length) matches.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  const filtered = voices.filter(v => catalogMatches(v, filters));
+  const { voices: matches, queryTerms } = query
+    ? rankVoices(filtered, query, matchMode)
+    : { voices: filtered, queryTerms: [] };
   const limit = args.limit === undefined ? (searching ? 10 : matches.length) : Number(args.limit);
-  const output = { source: filters.source, catalogVersion, filters, query: query || null, matchMode, queryTerms: groups.map((g) => g.term),
+  const output = { source: filters.source, catalogVersion, filters, query: query || null, matchMode, queryTerms,
     scannedTotal: voices.length, total: matches.length, returned: Math.min(limit, matches.length), truncated: matches.length > limit, completeCatalogRead: true, voices: matches.slice(0, limit) };
   if (args.output) {
     const file = resolve(args.output);
@@ -462,7 +434,7 @@ async function cmdDesign(args) {
   if (options.model === AUDIO_4_MODEL || options.model?.includes('-realtime-'))
     fail('This model does not support voice design. Use a system voice or clone, or design with UYDI 3.1 Flash.');
   console.log('Designing voice (takes ~10-30s, consumes credits)…');
-  const { voice } = await recoverableDesign({
+  const { voice } = await recoverableSpeech('design', {
     ...options,
     name: args.name,
     voicePrompt: args.prompt,
@@ -473,56 +445,78 @@ async function cmdDesign(args) {
   if (args.output && voice.previewUrl) await downloadAudio(voice.previewUrl, args.output);
 }
 
-/** Retain the same design key across a lost response or CLI restart, scoped to these credentials. */
-async function recoverableDesign(input) {
+/** Save only a key, scoped to the credentials and input. Keep it until the result is delivered. */
+async function recoverableSpeech(operation, input, { key: requestedKey, timeout = 180, deliver } = {}) {
+  const validKey = (key) => typeof key === 'string' && /^[A-Za-z0-9._:-]{8,200}$/.test(key);
+  if (requestedKey !== undefined && !validKey(requestedKey))
+    fail('Use 8–200 letters, digits or . _ : - for --key');
   const token = loadToken();
   if (!token) fail('Not logged in. Run: node uydi.mjs login');
-  const fingerprint = createHash('sha256').update(JSON.stringify([BASE_URL, token, 'design', input])).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify([BASE_URL, token, operation, input])).digest('hex');
   const directory = join(CRED_DIR, 'operations');
-  const file = join(directory, `design-${fingerprint}.json`);
+  const file = join(directory, `${operation}-${fingerprint}.json`);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const resuming = existsSync(file);
   let key;
   if (resuming) {
-    try { key = JSON.parse(readFileSync(file, 'utf8')).key; } catch { fail('Cannot read the pending design operation. Check your local configuration before retrying.'); }
-    if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{8,200}$/.test(key)) fail('Invalid pending design operation. Check your local configuration before retrying.');
+    try { key = JSON.parse(readFileSync(file, 'utf8')).key; } catch { fail(`Cannot read the pending ${operation} operation. Check your local configuration before retrying.`); }
+    if (!validKey(key)) fail(`Invalid pending ${operation} key. Check your local configuration before retrying.`);
+    if (requestedKey !== undefined && requestedKey !== key)
+      fail(`This input already has a pending operation. Resume it with --key ${key}.`);
   } else {
-    key = randomUUID();
+    key = requestedKey ?? randomUUID();
     writeFileSync(file, JSON.stringify({ key }), { mode: 0o600, flag: 'wx' });
   }
   console.log(`Idempotency-Key: ${key}`);
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-  const lookup = `/api/v1/operations/design/${encodeURIComponent(key)}`;
+  const lookup = `/api/v1/operations/${operation}/${encodeURIComponent(key)}`;
+  const endpoint = operation === 'design' ? '/api/v1/voices/design' : '/api/v1/synthesize';
+  const field = operation === 'design' ? 'voice' : 'synthesis';
   let shouldPost = !resuming;
-  const deadline = Date.now() + 180_000;
+  let pending = false;
+  const deadline = Date.now() + timeout * 1000;
   while (Date.now() < deadline) {
     const posting = shouldPost;
     shouldPost = false;
+    let response, data;
     try {
-      const response = await fetch(`${BASE_URL}${posting ? '/api/v1/voices/design' : lookup}`, {
+      response = await fetch(`${BASE_URL}${posting ? endpoint : lookup}`, {
         method: posting ? 'POST' : 'GET',
         headers: posting ? { ...headers, 'Idempotency-Key': key } : headers,
         ...(posting ? { body: JSON.stringify(input) } : {}),
-        signal: AbortSignal.timeout(posting ? 120_000 : 10_000),
+        signal: AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(deadline - Date.now(), posting ? 120_000 : 10_000)))),
       });
-      const data = await response.json();
-      if (response.status === 401 || response.status === 403) fail(data.error || 'This account cannot access the pending design.');
-      if (!posting && response.status === 404) { shouldPost = true; continue; }
-      if (posting && response.ok && data.voice) { rmSync(file, { force: true }); return data; }
-      if (!posting && response.ok && data.status === 'completed' && data.response?.voice) {
-        rmSync(file, { force: true }); return data.response;
-      }
-      if (!posting && response.ok && data.status === 'failed') {
-        rmSync(file, { force: true }); fail(data.response?.error || 'Voice design failed.');
-      }
-      if (posting && response.status >= 400 && response.status < 500) {
-        rmSync(file, { force: true }); fail(data.error || `Voice design failed (HTTP ${response.status})`);
-      }
-      // Unknown server errors and interrupted responses must be reconciled before another POST.
-    } catch { /* Keep the request key and query the server after a transport failure. */ }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+      data = await response.json();
+    } catch {
+      // A lost response may already have charged the account. Look up the original operation first.
+      await sleep(Math.min(1500, deadline - Date.now()));
+      continue;
+    }
+    if (response.status === 401 || response.status === 403)
+      fail(data.error || `This account cannot access the pending ${operation} operation.`);
+    if (!posting && response.status === 404) { shouldPost = true; continue; }
+    if (response.ok && data.status === 'pending' && !pending) {
+      pending = true;
+      console.log('Request pending. Checking the saved operation until it finishes…');
+    }
+    const result = posting ? data : (data.status === 'completed' ? data.response : null);
+    if (response.ok && result?.[field]) {
+      if (deliver) await deliver(result);
+      rmSync(file, { force: true });
+      return result;
+    }
+    if (!posting && response.ok && data.status === 'failed') {
+      rmSync(file, { force: true });
+      fail(data.response?.error || `${operation} failed (HTTP ${data.responseStatus})`);
+    }
+    const retryAfter = Number(response.headers.get('retry-after'));
+    if (posting && response.status >= 400 && response.status < 500 && !(response.status === 429 && retryAfter > 0)) {
+      rmSync(file, { force: true });
+      fail(data.error || `${operation} failed (HTTP ${response.status})`);
+    }
+    await sleep(Math.min(Math.max(1500, retryAfter * 1000 || 0), deadline - Date.now()));
   }
-  fail('Voice design is still unresolved. Run the same command again to resume this request without starting a new design.');
+  fail(`${operation} is still unresolved. Run the same command again to resume with the saved key ${key}.`);
 }
 
 async function cmdClone(args) {
@@ -534,6 +528,8 @@ async function cmdClone(args) {
   if (args['confirm-rights'] !== true)
     fail('--confirm-rights is required and confirms adult status, explicit authorization, and Uydi acceptable-use rules');
   const options = enrollmentOptions(args);
+  if (!options.model && ['uydi', 'qwen'].includes(options.provider)) options.model = AUDIO_4_MODEL;
+  if (options.model === AUDIO_4_MODEL && args.language === 'nn') fail('Use --language no for Norwegian with UYDI 4');
   if (!existsSync(args.file)) fail(`File not found: ${args.file}`);
   console.log('Uploading sample and cloning voice (takes ~10-60s, consumes credits)…');
   const form = new FormData();
@@ -603,28 +599,38 @@ function ttsSettings(args) {
 }
 
 async function cmdTts(args) {
-  if (typeof args.voice !== 'string' || !args.voice.trim() || typeof args.text !== 'string' || !args.text.trim()) {
-    fail('Usage: tts --voice <voiceId> --text "text to speak" -o out.wav');
-  }
+  if (typeof args.voice !== 'string' || !args.voice.trim() || (args.text === undefined) === (args.file === undefined))
+    fail('Usage: tts --voice <voiceId> (--text "text to speak" | --file script.txt) [--key saved-key] -o out.wav');
+  if (args.file !== undefined && typeof args.file !== 'string') fail('--file requires a UTF-8 text file');
+  const rawText = args.file === undefined ? args.text : readFileSync(args.file, 'utf8');
+  if (typeof rawText !== 'string' || !rawText.trim()) fail('Provide non-empty text to synthesize');
+  const text = rawText.trim();
   const model = voiceModel(args);
   const voiceType = args['voice-type'] || (/^(?:q4-|q3[01]-(?:rt-)?(?:flash|plus)-|qwen3:)/.test(args.voice) ? 'system' : undefined);
   if (voiceType && !['user', 'system'].includes(voiceType)) fail('--voice-type must be user or system');
   if (voiceType === 'system' && !args.language) fail('System voices require --language (for example, en)');
-  if (args.text.trim().length > 2000) fail('Use at most 2000 characters per TTS request');
+  const realtime = model?.includes('-realtime-') || /^q3[01]-rt-/.test(args.voice);
+  if (realtime && text.length > 2000) fail('Use at most 2000 characters per Realtime message');
+  if (text.length > 20000) fail('Use at most 20000 characters per TTS request');
   if (args.language !== undefined && !isLanguageCode(args.language)) fail('Unsupported --language');
   const settings = ttsSettings(args);
-  validateVoiceControls(args.voice, voiceType, args.language, model, settings, args.text);
+  validateVoiceControls(args.voice, voiceType, args.language, model, settings, text);
+  if (args.timeout === true) fail('--timeout requires seconds');
+  const timeout = positiveNumber(args.timeout, 1800, 'timeout');
   const out = args.output || 'out.wav';
   console.log('Synthesizing speech (1 credit / 10 chars)…');
-  const { synthesis } = await api('/api/v1/synthesize', {
-    method: 'POST',
-    json: { voiceId: args.voice, text: args.text, ...(voiceType ? { voiceType } : {}), ...(args.language ? { language: args.language } : {}),
-      ...(model ? { model } : {}), ...(Object.keys(settings).length ? { settings } : {}) },
-    idempotencyKey: randomUUID(),
+  await recoverableSpeech('synthesize', {
+    voiceId: args.voice, text, ...(voiceType ? { voiceType } : {}), ...(args.language ? { language: args.language } : {}),
+    ...(model ? { model } : {}), ...(Object.keys(settings).length ? { settings } : {}),
+  }, {
+    key: args.key,
+    timeout,
+    async deliver({ synthesis }) {
+      console.log(`✅ Synthesis complete: ${synthesis.id} (${synthesis.chars} chars)`);
+      if (synthesis.timestamps) console.log(JSON.stringify({ timestamps: synthesis.timestamps }));
+      await downloadAudio(synthesis.audioUrl, out);
+    },
   });
-  console.log(`✅ Synthesis complete: ${synthesis.id} (${synthesis.chars} chars)`);
-  if (synthesis.timestamps) console.log(JSON.stringify({ timestamps: synthesis.timestamps }));
-  await downloadAudio(synthesis.audioUrl, out);
 }
 
 async function cmdHistory(args) {
@@ -685,7 +691,9 @@ function loadCanvasDocument(file) {
 async function cmdSystemVoices(args) {
   const language = args.language || 'all';
   catalogFilters({ ...args, source: 'system' }, 'system');
-  const extra = Object.fromEntries(['model', 'search', 'gender', 'age', 'scenario'].filter((key) => args[key]).map((key) => [key, args[key]]));
+  if (args.query !== undefined && (!args.query.trim() || args.query.trim().length > 240)) fail('Use 1 to 240 characters for --query');
+  if (args.match && !args.query) fail('--match requires --query');
+  const extra = Object.fromEntries(['model', 'search', 'gender', 'age', 'scenario', 'query', 'match'].filter((key) => args[key]).map((key) => [key, args[key]]));
   if (args.all) {
     console.log(JSON.stringify(await systemCatalog(language, extra), null, 2));
     return;
@@ -693,6 +701,7 @@ async function cmdSystemVoices(args) {
   const params = new URLSearchParams({ language, limit: String(Math.min(100, Number(args.limit ?? 50))), ...extra });
   if (args.cursor) params.set('cursor', args.cursor);
   const result = await api(`/api/v1/system-voices?${params}`);
+  if (extra.query) checkRankedPage(result, extra.match);
   console.log(JSON.stringify(result, null, 2));
 }
 
@@ -987,17 +996,21 @@ Usage: node uydi.mjs <command> [options]
   logout                  Revoke token and delete local credentials
   whoami                  Current account
   credits                 Credit balance and pricing
-  voice-models            List current models, capabilities, languages and default (UYDI 3.1 Flash)
+  voice-models            List current models, capabilities, languages and default (UYDI 4)
   voices [--all | --source user|system|all] [--json] [-o catalog.json] [--model id] [--language code] [--search text] [--limit n]
                           List voices and full descriptions (--all reads every system page plus my voices)
   find-voices [--query "warm narrator"] [--source all|system|user] [--model id] [--language code]
     [--gender male|female|unknown] [--age child|young|adult|senior|unknown] [--min-age n] [--max-age n]
-    [--scenario text] [--kind value] [--provider uydi|cosyvoice] [--status ready] [--match all|any] [--limit n]
-                          Rank catalog matches with description evidence (English/Chinese keywords)
+    [--scenario text] [--kind value] [--provider uydi|echo] [--status ready] [--match all|any] [--limit n]
+                          Rank voices by role, use and delivery with evidence in the catalog (English/Chinese)
   delete-voice <id>       Delete a voice
   design --name <n> --prompt <desc> --preview-text <t> [--provider uydi] [--model id] [-o preview.wav]
+    New voice designs default to compatible UYDI 3.1 Flash. UYDI 4 does not support design.
   clone --name <n> --file <audio> --rights-basis self|authorized-adult --confirm-rights [--provider uydi] [--model id] [--language code]
-  tts --voice <voiceId> --text "text" -o out.wav [--voice-type system|user] [--language code] [--model id]
+    New clones default to UYDI 4. Existing clones and designs retain their saved model.
+  tts --voice <voiceId> (--text "text" | --file script.txt) -o out.wav [--voice-type system|user] [--language code] [--model id]
+    [--key saved-key] [--timeout seconds]  Up to 20000 characters for TTS or 2000 for Realtime.
+    Repeat the same command to resume an interrupted request. Keep the same key and input.
     [--rate 0.5-2] [--pitch 0.5-2] [--volume 0-100] [--instruction text] [--input-mode text|ssml] [--word-timestamps]
     UYDI 4 (uydi-audio-4-tts) accepts --duration 0-60 in seconds and <strong>emphasis</strong>.
     Use --speech-mode prosody|similarity for UYDI 4 clones. System voices need --language.
@@ -1007,7 +1020,7 @@ Usage: node uydi.mjs <command> [options]
   asr-status <transcriptionId> [--wait] [--timeout seconds]  Read the transcript and timed segments
   asr-history             Recent transcriptions
   history [--limit n]     Synthesis history
-  system-voices [--model id] [--language <code|all>] [--all] [--search text] [--gender value] [--age value] [--scenario value] [--limit n]
+  system-voices [--model id] [--language <code|all>] [--all] [--search text] [--query brief] [--match all|any] [--gender value] [--age value] [--scenario value] [--limit n]
   canvas-list             List Voice Canvas projects
   canvas-create [--title text]
   canvas-show <projectId>

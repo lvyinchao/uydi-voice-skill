@@ -3,7 +3,7 @@
   "name": "io.github.lvyinchao/uydi-voice",
   "title": "Uydi Voice",
   "description": "Find voices, create timed speech with UYDI 4, save WAVs and transcribe recordings.",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "websiteUrl": "https://uydi.com/api-docs#install-mcp",
   "repository": {
     "url": "https://github.com/lvyinchao/uydi-voice-skill",
@@ -12,8 +12,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.6.0/uydi-voice-1.6.0.mcpb",
-      "fileSha256": "10bd641b1f3aa06df487472df03c3fb8bb68ef382ee81f1e512a3a33c8f8fe2e",
+      "identifier": "https://github.com/lvyinchao/uydi-voice-skill/releases/download/v1.7.0/uydi-voice-1.7.0.mcpb",
+      "fileSha256": "b4396939b5f9d6f68bdd5135f34ee751333544ec86b91c24b6496c151373b1f3",
       "transport": {
         "type": "stdio"
       }

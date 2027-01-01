@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "uydi-voice",
   "display_name": "Uydi Voice",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Explore voices, set a target duration with UYDI 4, synthesize speech, save WAVs and transcribe recordings.",
   "author": { "name": "Uydi", "url": "https://uydi.com" },
   "homepage": "https://uydi.com/api-docs#install-mcp",

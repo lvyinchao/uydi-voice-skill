@@ -94,7 +94,7 @@ async function saveWav(path, signal) {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'uydi-voice', version: '1.6.0' }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: 'uydi-voice', version: '1.7.0' }, { capabilities: { tools: {} } });
   function tool(name, description, inputSchema, run, annotations = readOnly) {
     server.registerTool(name, { description, inputSchema, annotations }, async (args, ctx) => {
       const timeout = AbortSignal.timeout(240_000);
@@ -114,12 +114,41 @@ serveStdio(() => {
   });
   tool('uydi_voice_models', 'List the default voice model, public IDs, supported languages, controls and voice types. Free. Requires voices:read.',
     z.object({}), (_, signal) => request('/api/v1/voices/models', signal));
-  tool('uydi_find_voices', 'Search system voices by model and language. Use uydi-audio-4-tts for UYDI 4 voices (q4- IDs). Use nextCursor for the next page. Requires voices:read.',
-    z.object({ model: model.optional(), language: z.union([language, z.literal('all')]).default('all'), search: z.string().max(120).optional(),
-      limit: z.number().int().min(1).max(100).default(20), cursor: z.number().int().nonnegative().optional() }),
-    (args, signal) => request('/api/v1/system-voices?' + new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)])), signal));
-  tool('uydi_my_voices', 'List voices in the signed-in user’s library. Requires voices:read.', z.object({}),
-    (_, signal) => request('/api/v1/voices', signal));
+  tool('uydi_find_voices', 'Find system voices. Set model, language, gender, age and scenario for required constraints. Use query for the role and delivery. Check description, matchEvidence and unmatchedTerms before recommending a voice. Never infer missing traits. Pass nextCursor as cursor for more results. Free. Requires voices:read.',
+    z.strictObject({
+      model: model.optional(), language: z.union([language, z.literal('all')]).default('all'),
+      gender: z.enum(['female', 'male', 'unknown']).optional(),
+      age: z.enum(['child', 'young', 'adult', 'senior', 'unknown']).optional().describe('Catalog age group.'),
+      scenario: z.string().trim().min(1).max(120).optional().describe('Exact label from the scenarios array of a catalog response.'),
+      search: z.string().max(120).optional().describe('Literal substring filter, e.g. a name or ID.'),
+      query: z.string().trim().min(1).max(240).optional().describe('Short English or Chinese brief, e.g. sports commentary or 儿童故事. Rank by catalog evidence.'),
+      match: z.enum(['all', 'any']).optional().describe('Require all query terms by default. Use any only for explicitly labelled partial matches.'),
+      limit: z.number().int().min(1).max(100).default(20), cursor: z.number().int().nonnegative().optional(),
+    }), async (args, signal) => {
+      if (args.match && !args.query) throw new Error('Provide query when using match.');
+      const params = new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]));
+      const page = await request('/api/v1/system-voices?' + params, signal);
+      // Older APIs may ignore unknown parameters and return the unranked catalog.
+      if (args.query && (!Array.isArray(page.queryTerms) || page.matchMode !== (args.match ?? 'all') ||
+          !Array.isArray(page.voices) || page.voices.some(v => !Array.isArray(v.matchEvidence)))) {
+        throw new Error('The Uydi API did not confirm ranked search. Use an updated API or retry with literal search and explicit filters.');
+      }
+      return page;
+    });
+  tool('uydi_my_voices', 'List saved voices and their prompt descriptions. Check targetModel, supportedLanguages and status before synthesis. Missing descriptions remain unknown. Free. Requires voices:read.',
+    z.strictObject({
+      model: model.optional(), kind: z.enum(['design', 'clone']).optional(),
+      status: z.string().trim().min(1).max(64).optional().describe('Exact saved status, e.g. ready.'),
+    }), async ({ model, kind, status }, signal) => {
+      const library = await request('/api/v1/voices', signal);
+      const voices = library.voices.filter(v =>
+        (!model || v.targetModel === model) && (!kind || v.kind === kind) && (!status || v.status === status)
+      ).map(v => {
+        const description = v.voicePrompt?.trim() || null;
+        return { ...v, description, descriptionAvailable: description !== null };
+      });
+      return { ...library, voices };
+    });
   tool('uydi_history', 'Read recent speech recordings and their audioUrl. Requires synthesis:read.',
     z.object({ limit: z.number().int().min(1).max(100).default(20) }), async ({ limit }, signal) => {
       const { syntheses } = await request('/api/v1/syntheses', signal);

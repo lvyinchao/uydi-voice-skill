@@ -177,3 +177,75 @@ test('stdio tools use the authenticated API and write validated WAVs', async t =
   assert.ok((await client.callTool({ name: 'uydi_credits', arguments: {} })).isError);
   assert.equal(calls.length, previous);
 });
+
+test('voice discovery preserves ranked matches and filters saved voices without widening the search', async t => {
+  const preset = {
+    id: 'q4-tangxiaoning', name: 'Tang Xiaoning', description: 'Young girl', score: 2,
+    matchedTerms: ['童声'], unmatchedTerms: ['warm'],
+    matchEvidence: [{ term: '童声', field: 'ageGroup', text: 'child' }],
+  };
+  const ranked = { queryTerms: ['童声', 'warm'], matchMode: 'any', voices: [preset], nextCursor: 4 };
+  const saved = { id: 'mine', kind: 'clone', status: 'ready', targetModel: audio4, voicePrompt: null, supportedLanguages: ['en'] };
+  const library = [
+    saved,
+    { ...saved, id: 'design', kind: 'design', targetModel: 'uydi-audio-3.1-tts-flash', voicePrompt: '  A warm narrator  ' },
+    { ...saved, id: 'pending', status: 'processing', voicePrompt: '  ' },
+    { ...saved, id: 'older', targetModel: 'uydi-audio-3.1-tts-flash' },
+  ];
+  const urls = [];
+  const api = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    urls.push(url);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (url.pathname === '/api/v1/voices') return res.end(JSON.stringify({ voices: library }));
+    const query = url.searchParams.get('query');
+    if (query === 'legacy') return res.end(JSON.stringify({ voices: [preset] }));
+    if (query === 'missing') return res.end(JSON.stringify({ queryTerms: ['missing'], matchMode: 'all', voices: [] }));
+    res.end(JSON.stringify(ranked));
+  });
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => api.close(resolve)));
+  const client = new Client({ name: 'voice-discovery', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry],
+    env: { UYDI_BASE_URL: 'http://127.0.0.1:' + api.address().port, UYDI_API_TOKEN: 'fixture-token' } }));
+  t.after(() => client.close());
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const filters = {
+    model: audio4, language: 'zh', gender: 'female', age: 'child', scenario: "Children's stories",
+    query: '童声 warm', match: 'any', search: 'Tang', cursor: 3, limit: 1,
+  };
+  assert.deepEqual(await call('uydi_find_voices', filters), ranked);
+  assert.equal(urls.at(-1).pathname, '/api/v1/system-voices');
+  assert.deepEqual(Object.fromEntries(urls.at(-1).searchParams), { ...filters, cursor: '3', limit: '1' });
+  assert.deepEqual((await call('uydi_find_voices', { query: 'missing' })).voices, []);
+  for (const args of [{ query: 'legacy' }, { query: '童声 warm', match: 'all' }]) {
+    const result = await client.callTool({ name: 'uydi_find_voices', arguments: args });
+    assert.ok(result.isError);
+    assert.match(result.content[0].text, /ranked search/);
+  }
+  const { voices } = await call('uydi_my_voices', {});
+  assert.equal(voices.length, library.length);
+  assert.equal(voices[1].description, 'A warm narrator');
+  assert.equal(voices[1].descriptionAvailable, true);
+  assert.equal(voices[1].voicePrompt, library[1].voicePrompt);
+  assert.equal(voices[2].description, null);
+  const ready = await call('uydi_my_voices', { model: audio4, status: 'ready', kind: 'clone' });
+  assert.deepEqual(ready.voices, [{ ...saved, description: null, descriptionAvailable: false }]);
+  assert.equal(urls.at(-1).pathname + urls.at(-1).search, '/api/v1/voices');
+  const designs = await call('uydi_my_voices', { kind: 'design' });
+  assert.deepEqual(designs.voices.map(v => v.id), ['design']);
+  const beforeInvalid = urls.length;
+  for (const args of [{ gender: 'girl' }, { age: 22 }, { scenario: ' ' }, { query: '' }, { query: 'a'.repeat(241) },
+    { query: 'test', match: 'fuzzy' }, { match: 'any' }, { ageGroup: 'adult' }]) {
+    const result = await client.callTool({ name: 'uydi_find_voices', arguments: args });
+    assert.ok(result.isError, JSON.stringify(args));
+  }
+  for (const args of [{ kind: 'system' }, { status: ' ' }, { targetModel: audio4 }]) {
+    assert.ok((await client.callTool({ name: 'uydi_my_voices', arguments: args })).isError, JSON.stringify(args));
+  }
+  assert.equal(urls.length, beforeInvalid);
+});
