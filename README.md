@@ -17,7 +17,7 @@ node scripts/uydi.mjs tts --voice q4-beth --model uydi-audio-4-tts --language en
   --duration 3.5 --text "The last train leaves at <strong>seven</strong> tonight." -o train.wav
 ```
 
-For MCP calls, see the [tool examples](mcp/README.md). For HTTP requests, see the [UYDI 4 API guide](https://uydi.com/api-docs#uydi-4).
+For MCP calls, see the [tool examples](https://github.com/lvyinchao/uydi-voice-skill/blob/main/mcp/README.md). For HTTP requests, see the [UYDI 4 API guide](https://uydi.com/api-docs#uydi-4).
 
 ## Install
 
@@ -83,14 +83,14 @@ node scripts/uydi.mjs scene-estimate <projectId>
 node scripts/uydi.mjs scene-generate <projectId> --quoted-credits <exact-estimate> -o scene.wav
 ```
 
-Read [SKILL.md](skills/uydi-voice/SKILL.md) and [references/sound-scenes.md](skills/uydi-voice/references/sound-scenes.md) for
+Read [SKILL.md](https://github.com/lvyinchao/uydi-voice-skill/blob/main/skills/uydi-voice/SKILL.md) and [references/sound-scenes.md](https://github.com/lvyinchao/uydi-voice-skill/blob/main/skills/uydi-voice/references/sound-scenes.md) for
 the complete command reference, example scenes, safeguards, and validation steps.
 
 ## Speech recognition
 
 Choose Message for voice notes up to 60 seconds or File for recordings up to 30 minutes. Get a free upload quote based on the actual duration, submit its exact amount with a saved idempotency key, then read the transcript and any timed segments. The Skill CLI and MCP connector accept a local 16 kHz mono PCM16 WAV directly or convert other audio and video formats with ffmpeg.
 
-See the [transcription guide](skills/uydi-voice/references/transcription.md) and [public API reference](https://uydi.com/api-docs#transcription).
+See the [transcription guide](https://github.com/lvyinchao/uydi-voice-skill/blob/main/skills/uydi-voice/references/transcription.md) and [public API reference](https://uydi.com/api-docs#transcription).
 
 ## Privacy, consent, and costs
 
